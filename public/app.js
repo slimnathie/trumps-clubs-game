@@ -7,7 +7,9 @@ let rooms = [];
 let presence = [];
 let createPublic = false;
 let unread = 0;
-let lastChatCount = 0;
+let lastChatId = null;
+let chatRoomCode = null;
+let chatChannel = 'chat';
 let audioEnabled = localStorage.getItem('ltsSound') !== 'off';
 let timerTick = null;
 
@@ -21,7 +23,7 @@ localStorage.setItem('ltsFriendCode', profile.friendCode);
 $('name').value = profile.name;
 $('myFriendCode').textContent = profile.friendCode;
 $('myMatchesWon').textContent = profile.matchesWon;
-$('soundToggle').textContent = audioEnabled ? '🔊' : '🔇';
+updateSoundButton();
 
 function shortName(name,max=10){const value=String(name||'Player');return value.length>max?`${value.slice(0,max-1)}…`:value;}
 function makeFriendCode(){
@@ -36,10 +38,25 @@ function saveProfile(){
 }
 function act(event,payload={}){return new Promise(resolve=>socket.emit(event,payload,resolve));}
 function toast(text){const el=$('toast');el.textContent=text;el.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>el.classList.remove('show'),2200);}
-function showScreen(id){document.querySelectorAll('.screen').forEach(x=>x.classList.toggle('active',x.id===id));}
+function showScreen(id){
+  document.querySelectorAll('.screen').forEach(x=>x.classList.toggle('active',x.id===id));
+  if(id==='home'){
+    document.body.classList.remove('in-match');
+    closeChat(false);
+    unread=0; lastChatId=null; chatRoomCode=null;
+    $('chatInput').value='';
+  }
+}
+function updateSoundButton(){
+  $('soundToggle').textContent=audioEnabled?'🔊':'🔇';
+  $('soundToggle').setAttribute('aria-pressed',String(audioEnabled));
+}
+function setText(el,value){if(el.textContent!==String(value))el.textContent=value;}
 function sound(kind='tap'){
   if(!audioEnabled) return;
-  const ctx = sound.ctx || (sound.ctx = new (window.AudioContext||window.webkitAudioContext)());
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if(!AudioContext)return;
+  const ctx = sound.ctx || (sound.ctx = new AudioContext());
   const osc=ctx.createOscillator(), gain=ctx.createGain();
   const map={tap:[380,.025],card:[220,.045],win:[620,.12],message:[480,.06]};
   const [freq,dur]=map[kind]||map.tap; osc.frequency.value=freq; gain.gain.setValueAtTime(.025,ctx.currentTime); gain.gain.exponentialRampToValueAtTime(.0001,ctx.currentTime+dur); osc.connect(gain).connect(ctx.destination); osc.start(); osc.stop(ctx.currentTime+dur);
@@ -47,7 +64,10 @@ function sound(kind='tap'){
 function cardEl(card,button=false){
   const el=document.createElement(button?'button':'div');
   el.className=`playing-card ${redSuit(card.suit)?'red':''}`;
-  el.innerHTML=`<span>${card.rank}${suits[card.suit]}</span><span class="suit">${suits[card.suit]}</span><span class="bottom">${card.rank}${suits[card.suit]}</span>`;
+  el.innerHTML=`<span class="corner"><b>${card.rank}</b><small>${suits[card.suit]}</small></span><span class="suit">${suits[card.suit]}</span><span class="corner bottom"><b>${card.rank}</b><small>${suits[card.suit]}</small></span>`;
+  el.setAttribute('aria-label',`${card.rank} of ${card.suit}`);
+  el.dataset.cardId=card.id;
+  if(button)el.type='button';
   return el;
 }
 function currentName(){saveProfile();return profile.name;}
@@ -60,6 +80,7 @@ socket.on('connect',()=>{
   const session=JSON.parse(localStorage.getItem('ltsSession')||'null');
   if(session) act('rejoinRoom',session).then(r=>{if(r?.error)clearSession();});
 });
+socket.on('disconnect',()=>{ $('sendChat').disabled=false; });
 socket.on('publicRooms',r=>{rooms=r;renderPublicRooms();});
 socket.on('friendPresence',p=>{presence=p;renderFriends();});
 socket.on('gameInvite',invite=>{
@@ -72,8 +93,7 @@ socket.on('state',s=>{
   state=s; showScreen('game');
   if(state.me?.reconnectToken) storeSession(state.code,state.me.reconnectToken);
   if((state.trick?.length||0)>oldTrick) sound('card');
-  if(state.chat.length>lastChatCount){if(!$('chatDrawer').classList.contains('open')) unread+=state.chat.length-lastChatCount;sound('message');}
-  lastChatCount=state.chat.length;
+  updateChatUnread();
   renderGame();
 });
 
@@ -82,7 +102,7 @@ function renderPublicRooms(){
   if(!rooms.length){wrap.className='room-list empty-state';wrap.textContent='No public games yet.';return;}
   wrap.className='room-list';rooms.forEach(room=>{
     const el=document.createElement('article');el.className='room-card';
-    el.innerHTML=`<div><strong>${escapeHtml(room.name)}</strong><span>${room.hostName} · ${room.playerCount}/${room.maxPlayers} players</span></div>`;
+    el.innerHTML=`<div><strong>${escapeHtml(room.name)}</strong><span>${escapeHtml(room.hostName)} · ${room.playerCount}/${room.maxPlayers} players</span></div>`;
     const b=document.createElement('button');b.className='secondary';b.textContent='Join';b.onclick=()=>joinCode(room.code);el.appendChild(b);wrap.appendChild(el);
   });
 }
@@ -123,14 +143,16 @@ function updateTimer(){
 function restartTimerDisplay(){clearInterval(timerTick);updateTimer();timerTick=setInterval(updateTimer,250);}
 function renderGame(){
   $('roomName').textContent=state.roomName;$('roomCode').textContent=state.code;$('bigRoomCode').textContent=state.code;
-  $('lobby').hidden=state.phase!=='lobby';$('table').hidden=state.phase==='lobby';
+  const inMatch=state.phase!=='lobby';
+  document.body.classList.toggle('in-match',inMatch);
+  $('lobby').hidden=inMatch;$('table').hidden=!inMatch;
   // The winner overlay is outside the table section, so it must be cleared
   // explicitly when a rematch returns the room to the lobby.
   if(state.phase!=='gameOver'){
     $('winnerOverlay').hidden=true;
     $('winnerOverlay').dataset.winner='';
   }
-  $('chatUnread').textContent=unread?String(unread):'';renderChat();
+  renderChat();
   if(state.phase==='lobby')renderLobby();else renderTable();
   restartTimerDisplay();
 }
@@ -154,21 +176,43 @@ function renderLobby(){
   start.textContent=allReady?'Start game':`Waiting for players (${readyCount}/${connected.length})`;
 }
 function renderTable(){
-  $('roundLabel').textContent=`Round ${state.round} · ${state.cardsPerPlayer} card${state.cardsPerPlayer===1?'':'s'}`;
-  $('message').textContent=state.message||'';$('trump').textContent=state.trumpSuit?`${suits[state.trumpSuit]} ${state.trumpSuit}`:'—';
-  $('myTricks').textContent=state.me?.tricks||0;$('cardsLeft').textContent=state.me?.hand?.length||0;
-  $('doggie').textContent=state.me?.doggieLifeGranted?'Doggie life saved you':state.me?.doggieLifeUsed?'Doggie life used':'Doggie life available';
-  const opponents=$('opponents');opponents.innerHTML='';state.players.filter(p=>p.id!==state.me?.id).forEach(p=>{
-    const el=document.createElement('div');el.className='opponent';
-    const backs=Array.from({length:Math.min(4,p.handCount)},()=>'<i class="card-back-mini"></i>').join('');
-    el.innerHTML=`<div class="mini-hand">${backs}</div><strong class="opponent-name" title="${escapeHtml(p.name)}">${escapeHtml(shortName(p.name,11))}</strong><small>${p.tricks} trick${p.tricks===1?'':'s'} · ${p.matchesWon||0} match win${(p.matchesWon||0)===1?'':'s'}${p.eliminated?' · out':''}</small>`;opponents.appendChild(el);
+  setText($('roundLabel'),`Round ${state.round} · ${state.cardsPerPlayer} card${state.cardsPerPlayer===1?'':'s'}`);
+  setText($('message'),state.message||'');
+  setText($('trump'),state.trumpSuit?`${suits[state.trumpSuit]} ${state.trumpSuit}`:'Not chosen');
+  setText($('myTricks'),state.me?.tricks||0);
+  setText($('cardsLeft'),state.me?.hand?.length||0);
+  setText($('doggie'),state.me?.doggieLifeGranted?'Doggie life saved you':state.me?.doggieLifeUsed?'Doggie life used':state.round===1?'Doggie life available':'');
+  const isTurn=['playing','chooseTrump'].includes(state.phase)&&state.currentPlayerId===state.me?.id;
+  $('table').classList.toggle('my-turn',isTurn);
+  $('myTrickStatus').classList.toggle('safe',state.me.tricks>0&&!state.me.eliminated);
+  const opponents=$('opponents');
+  opponents.innerHTML='';
+  const others=state.players.filter(p=>p.id!==state.me?.id);
+  opponents.style.setProperty('--opponent-cols',Math.min(4,others.length)||1);
+  others.forEach(p=>{
+    const el=document.createElement('div');
+    const current=['playing','chooseTrump'].includes(state.phase)&&p.id===state.currentPlayerId;
+    const won=state.phase==='resolvingTrick'&&p.id===state.currentPlayerId;
+    el.className=`opponent${current?' current':''}${won?' won':''}${p.eliminated?' eliminated':''}`;
+    const status=p.eliminated?'Out':!p.connected?'Offline':current?'Playing':won?'Won trick':p.tricks>0?'Safe':'';
+    el.title=`${p.name} · ${p.tricks} tricks · ${p.handCount} cards · ${p.matchesWon||0} match wins${status?' · '+status:''}`;
+    el.innerHTML=`<div class="opponent-top"><span class="mini-card" aria-label="${p.handCount} cards">${p.handCount}</span><strong class="opponent-name">${escapeHtml(p.name)}</strong></div><div class="opponent-info"><span class="opponent-tricks">${p.tricks} trick${p.tricks===1?'':'s'}</span>${status?`<span class="player-status">${status}</span>`:''}</div>`;
+    opponents.appendChild(el);
   });
-  const trick=$('trick');trick.innerHTML='';if(!state.trick.length)trick.innerHTML='<span class="placeholder">Waiting for the lead…</span>';state.trick.forEach(t=>{
-    const wrap=document.createElement('div');wrap.className='played-card';wrap.appendChild(cardEl(t.card));const name=document.createElement('small');name.textContent=state.players.find(p=>p.id===t.playerId)?.name||'';wrap.appendChild(name);trick.appendChild(wrap);
+  renderTrick();
+  $('turnedWrap').hidden=!state.turnedCard;
+  const turned=$('turned');
+  if(state.turnedCard&&turned.firstElementChild?.dataset.cardId!==state.turnedCard.id)turned.replaceChildren(cardEl(state.turnedCard));
+  if(!state.turnedCard)turned.replaceChildren();
+  const chooser=state.phase==='chooseTrump'&&state.currentPlayerId===state.me?.id;
+  $('chooseTrump').hidden=!chooser;
+  const sb=$('chooseTrump').querySelector('.suit-buttons');
+  if(!sb.children.length)Object.keys(suits).forEach(s=>{
+    const b=document.createElement('button');b.type='button';b.textContent=suits[s];b.classList.toggle('red-suit',redSuit(s));b.setAttribute('aria-label',s);
+    b.onclick=async()=>{sound();const r=await act('chooseTrump',{suit:s});if(r?.error)toast(r.error);};sb.appendChild(b);
   });
-  $('turnedWrap').hidden=!state.turnedCard;$('turned').innerHTML='';if(state.turnedCard){const c=cardEl(state.turnedCard);c.style.width='45px';c.style.height='64px';c.style.fontSize='10px';$('turned').appendChild(c);}
-  const chooser=state.phase==='chooseTrump'&&state.currentPlayerId===state.me?.id;$('chooseTrump').hidden=!chooser;const sb=$('chooseTrump').querySelector('.suit-buttons');sb.innerHTML='';if(chooser)Object.keys(suits).forEach(s=>{const b=document.createElement('button');b.textContent=suits[s];b.setAttribute('aria-label',s);b.onclick=async()=>{sound();const r=await act('chooseTrump',{suit:s});if(r?.error)toast(r.error)};sb.appendChild(b);});
-  renderHand();$('nextRound').hidden=!(state.phase==='roundEnd'&&state.hostId===socket.id);
+  renderHand();
+  $('nextRound').hidden=!(state.phase==='roundEnd'&&state.hostId===socket.id);
   $('forfeitGame').hidden=state.phase==='gameOver'||state.me?.eliminated;
   const winnerOverlay=$('winnerOverlay');
   if(state.phase==='gameOver'){
@@ -178,16 +222,163 @@ function renderTable(){
     $('playAgain').hidden=state.hostId!==socket.id;
     $('waitingForHost').hidden=state.hostId===socket.id;
     winnerOverlay.hidden=false;
-    if(winnerOverlay.dataset.winner!==state.winnerId){winnerOverlay.dataset.winner=state.winnerId||'';sound('win');}
+    if(winnerOverlay.dataset.winner!==state.winnerId){
+      winnerOverlay.dataset.winner=state.winnerId||'';
+      closeChat(false);
+      sound('win');
+    }
   }else{winnerOverlay.hidden=true;winnerOverlay.dataset.winner='';}
 }
+function renderTrick(){
+  const wrap=$('trick').querySelector('.trick-cards');
+  const entries=state.trick;
+  const existing=new Map([...wrap.querySelectorAll('.played-card')].map(el=>[el.dataset.cardId,el]));
+  const ids=new Set(entries.map(t=>t.card.id));
+  for(const [id,el] of existing)if(!ids.has(id))el.remove();
+  if(!entries.length){
+    if(!wrap.querySelector('.placeholder')){
+      const p=document.createElement('span');p.className='placeholder';wrap.appendChild(p);
+    }
+    setText(wrap.querySelector('.placeholder'),state.phase==='chooseTrump'?'Waiting for trump…':state.phase==='roundEnd'?'Round complete':'Waiting for the lead…');
+  }else{
+    wrap.querySelector('.placeholder')?.remove();
+    entries.forEach(t=>{
+      let el=existing.get(t.card.id);
+      if(!el){
+        el=document.createElement('div');el.className='played-card';el.dataset.cardId=t.card.id;
+        el.appendChild(cardEl(t.card));
+        const name=document.createElement('small');name.textContent=t.playerId===state.me.id?'You':state.players.find(p=>p.id===t.playerId)?.name||'';name.title=name.textContent;
+        el.appendChild(name);wrap.appendChild(el);
+      }
+      el.classList.toggle('winning-card',state.phase==='resolvingTrick'&&t.playerId===state.currentPlayerId);
+    });
+  }
+  wrap.style.setProperty('--trick-cols',Math.min(4,entries.length)||1);
+  wrap.style.setProperty('--trick-rows',Math.ceil(entries.length/4)||1);
+}
 function renderHand(){
-  const wrap=$('hand');wrap.innerHTML='';const isTurn=state.phase==='playing'&&state.currentPlayerId===state.me?.id;const ledSuit=state.trick[0]?.card.suit;const hasLed=ledSuit&&state.me.hand.some(c=>c.suit===ledSuit);
-  state.me.hand.forEach(card=>{const ok=isTurn&&(!ledSuit||!hasLed||card.suit===ledSuit);const el=cardEl(card,true);el.disabled=!ok;el.classList.toggle('playable',ok);el.onclick=async()=>{sound('card');const r=await act('playCard',{cardId:card.id});if(r?.error)toast(r.error)};wrap.appendChild(el);});
-  if(state.me.eliminated)$('handHint').textContent='You are out, but can watch and chat.';else if(state.phase==='chooseTrump'&&state.currentPlayerId===state.me.id)$('handHint').textContent='Look at your hand, then choose trump.';else if(isTurn)$('handHint').textContent=ledSuit&&hasLed?`Your turn — follow ${ledSuit}.`:'Your turn — play any card.';else $('handHint').textContent='Only you can see these cards.';
+  const wrap=$('hand');
+  const isTurn=state.phase==='playing'&&state.currentPlayerId===state.me?.id;
+  const ledSuit=state.trick[0]?.card.suit;
+  const hand=state.me.hand;
+  const hasLed=ledSuit&&hand.some(c=>c.suit===ledSuit);
+  const existing=new Map([...wrap.querySelectorAll('button')].map(el=>[el.dataset.cardId,el]));
+  const ids=new Set(hand.map(c=>c.id));
+  for(const [id,el] of existing)if(!ids.has(id))el.remove();
+  hand.forEach((card,i)=>{
+    const ok=isTurn&&(!ledSuit||!hasLed||card.suit===ledSuit);
+    const el=existing.get(card.id)||cardEl(card,true);
+    el.disabled=!ok;
+    el.classList.toggle('playable',ok);
+    el.classList.toggle('illegal',isTurn&&!ok);
+    el.classList.toggle('is-trump',card.suit===state.trumpSuit);
+    el.onclick=async()=>{sound('card');const r=await act('playCard',{cardId:card.id});if(r?.error)toast(r.error);};
+    if(wrap.children[i]!==el)wrap.insertBefore(el,wrap.children[i]||null);
+  });
+  wrap.classList.toggle('empty-hand',!hand.length);
+  let hint='Waiting for your turn';
+  if(state.me.eliminated)hint='You’re out — watch or chat.';
+  else if(state.phase==='roundEnd')hint=state.me.tricks>0?'You survived this round.':state.me.doggieLifeGranted?'Doggie life saved you!':'Round complete.';
+  else if(state.phase==='chooseTrump'&&state.currentPlayerId===state.me.id)hint='Look at your cards, then choose trump.';
+  else if(isTurn)hint=ledSuit&&hasLed?`Your turn — follow ${ledSuit}.`:'Your turn — play any card.';
+  else if(state.phase==='resolvingTrick')hint='Trick complete';
+  setText($('handHint'),hint);
+}
+function chatEntries(channel){
+  return channel==='activity'?(state.activity||state.chat.filter(m=>m.system)):state.chat.filter(m=>!m.system);
+}
+function refreshUnread(){
+  const count=unread?String(Math.min(unread,99)):'';
+  $('chatUnread').textContent=count;
+  $('chatTabUnread').textContent=count;
+  $('chatToggle').setAttribute('aria-label',unread?`Open chat, ${unread} unread messages`:'Open chat');
+}
+function updateChatUnread(){
+  const entries=chatEntries('chat');
+  const latest=entries.at(-1)?.id||null;
+  if(chatRoomCode!==state.code){
+    chatRoomCode=state.code;
+    lastChatId=latest;
+    unread=0;
+    closeChat(false);
+    $('chatInput').value='';
+    selectChatChannel('chat');
+  }else if(latest!==lastChatId){
+    const index=lastChatId?entries.findIndex(m=>m.id===lastChatId):-1;
+    const incoming=entries.slice(index+1).filter(m=>m.playerId!==state.me?.id);
+    if(incoming.length){
+      if(!$('chatDrawer').classList.contains('open')||chatChannel!=='chat')unread+=incoming.length;
+      sound('message');
+    }
+    lastChatId=latest;
+  }
+  refreshUnread();
+}
+function renderMessages(id,entries,channel){
+  const wrap=$(id);
+  const key=entries.map(m=>m.id).join(',');
+  if(wrap.dataset.key===key)return;
+  const nearBottom=wrap.scrollHeight-wrap.scrollTop-wrap.clientHeight<40;
+  const prevTop=wrap.scrollTop;
+  wrap.dataset.key=key;
+  wrap.replaceChildren();
+  if(!entries.length){
+    const empty=document.createElement('p');empty.className='chat-empty';
+    empty.textContent=channel==='chat'?'No messages yet. Say hello!':'Game actions will appear here.';
+    wrap.appendChild(empty);
+  }
+  entries.forEach(m=>{
+    const el=document.createElement('div');el.className=`chat-message ${channel==='activity'?'system':m.playerId===state.me?.id?'mine':''}`;
+    if(channel==='chat'){
+      const name=document.createElement('b');name.textContent=m.playerId===state.me?.id?'You':m.name;el.appendChild(name);
+    }
+    const body=document.createElement('span');body.textContent=m.text;el.appendChild(body);
+    if(m.at){
+      const time=document.createElement('time');time.dateTime=new Date(m.at).toISOString();
+      time.textContent=new Date(m.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});el.appendChild(time);
+    }
+    wrap.appendChild(el);
+  });
+  wrap.scrollTop=nearBottom?wrap.scrollHeight:prevTop;
 }
 function renderChat(){
-  const wrap=$('chatMessages');wrap.innerHTML='';state.chat.forEach(m=>{const el=document.createElement('div');el.className=`chat-message ${m.system?'system':m.playerId===state.me?.id?'mine':''}`;el.innerHTML=m.system?escapeHtml(m.text):`<b>${escapeHtml(m.name)}</b>${escapeHtml(m.text)}`;wrap.appendChild(el);});wrap.scrollTop=wrap.scrollHeight;
+  renderMessages('chatMessages',chatEntries('chat'),'chat');
+  renderMessages('activityMessages',chatEntries('activity'),'activity');
+}
+function selectChatChannel(channel){
+  chatChannel=channel;
+  const chat=channel==='chat';
+  $('chatTab').setAttribute('aria-selected',String(chat));
+  $('activityTab').setAttribute('aria-selected',String(!chat));
+  $('chatTab').tabIndex=chat?0:-1;$('activityTab').tabIndex=chat?-1:0;
+  $('chatPane').hidden=!chat;$('activityPane').hidden=chat;
+  if(chat&&$('chatDrawer').classList.contains('open')){unread=0;refreshUnread();}
+  const messages=$(chat?'chatMessages':'activityMessages');
+  messages.scrollTop=messages.scrollHeight;
+}
+function resizeChatForKeyboard(){
+  const viewport=window.visualViewport;
+  if(!viewport)return;
+  const offset=Math.max(0,window.innerHeight-viewport.height-viewport.offsetTop);
+  $('chatDrawer').style.setProperty('--keyboard-offset',`${offset}px`);
+  $('chatDrawer').style.setProperty('--visible-height',`${viewport.height}px`);
+}
+window.visualViewport?.addEventListener('resize',resizeChatForKeyboard);
+window.visualViewport?.addEventListener('scroll',resizeChatForKeyboard);
+function openChat(){
+  resizeChatForKeyboard();
+  $('chatDrawer').classList.add('open');$('chatDrawer').inert=false;
+  $('chatDrawer').setAttribute('aria-hidden','false');
+  $('chatToggle').setAttribute('aria-expanded','true');
+  selectChatChannel('chat');
+  $('closeChat').focus({preventScroll:true});
+}
+function closeChat(restoreFocus=true){
+  if(restoreFocus)$('chatToggle').focus({preventScroll:true});
+  else if($('chatDrawer').contains(document.activeElement))document.activeElement.blur();
+  $('chatDrawer').classList.remove('open');$('chatDrawer').inert=true;
+  $('chatDrawer').setAttribute('aria-hidden','true');
+  $('chatToggle').setAttribute('aria-expanded','false');
 }
 function escapeHtml(v){return String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));}
 
@@ -218,9 +409,24 @@ $('playAgain').onclick=async()=>{const r=await act('playAgain');if(r?.error)toas
 $('winnerLeave').onclick=leaveToHome;
 $('shareRoom').onclick=async()=>{const text=`Join my Last Trick Standing game. Room code: ${state.code}`;if(navigator.share)await navigator.share({title:'Game invite',text,url:location.origin});else{await navigator.clipboard?.writeText(`${text} ${location.origin}`);toast('Invite copied');}};
 $('inviteFriends').onclick=()=>{renderInviteFriends();$('friendsDialog').showModal();};
-$('soundToggle').onclick=()=>{audioEnabled=!audioEnabled;localStorage.setItem('ltsSound',audioEnabled?'on':'off');$('soundToggle').textContent=audioEnabled?'🔊':'🔇';sound();};
-$('chatToggle').onclick=()=>{$('chatDrawer').classList.add('open');$('chatDrawer').setAttribute('aria-hidden','false');unread=0;$('chatUnread').textContent='';};
-$('closeChat').onclick=()=>{$('chatDrawer').classList.remove('open');$('chatDrawer').setAttribute('aria-hidden','true');};
-async function sendChat(){const text=$('chatInput').value.trim();if(!text)return;const r=await act('chatMessage',{text});if(!r?.error)$('chatInput').value='';else toast(r.error);}
-$('sendChat').onclick=sendChat;$('chatInput').addEventListener('keydown',e=>{if(e.key==='Enter')sendChat();});
+$('soundToggle').onclick=()=>{audioEnabled=!audioEnabled;localStorage.setItem('ltsSound',audioEnabled?'on':'off');updateSoundButton();sound();};
+$('chatToggle').onclick=()=>{$('chatDrawer').classList.contains('open')?closeChat():openChat();};
+$('closeChat').onclick=()=>closeChat();
+$('chatTab').onclick=()=>selectChatChannel('chat');
+$('activityTab').onclick=()=>selectChatChannel('activity');
+$('chatDrawer').addEventListener('keydown',e=>{
+  if(e.key==='Escape'){e.preventDefault();closeChat();}
+  if(e.target.getAttribute('role')==='tab'&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
+    e.preventDefault();
+    const channel=e.key==='Home'?'chat':e.key==='End'?'activity':chatChannel==='chat'?'activity':'chat';
+    selectChatChannel(channel);$(channel==='chat'?'chatTab':'activityTab').focus();
+  }
+});
+async function sendChat(){
+  const input=$('chatInput');const text=input.value.trim();if(!text||$('sendChat').disabled)return;
+  $('sendChat').disabled=true;
+  try{const r=await act('chatMessage',{text});if(!r?.error){if(input.value.trim()===text)input.value='';}else toast(r.error);}
+  finally{$('sendChat').disabled=false;}
+}
+$('chatCompose').addEventListener('submit',e=>{e.preventDefault();sendChat();});
 renderFriends();
