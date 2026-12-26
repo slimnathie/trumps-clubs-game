@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#123d2c">
+  <meta name="theme-color" content="#0a201b">
   <title>Last Trick Standing</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -53,10 +53,11 @@
 
     <section id="game" class="screen">
       <header class="game-topbar">
-        <button id="leaveRoom" class="icon-button" aria-label="Leave room">‹</button>
-        <div><strong id="roomName"></strong><span>Code <b id="roomCode"></b></span></div>
+        <button id="leaveRoom" class="icon-button back-button" aria-label="Leave room">‹</button>
+        <div class="room-heading"><strong id="roomName"></strong><span>Room <b id="roomCode"></b></span></div>
         <button id="openRulesGame" class="icon-button" aria-label="How to play">?</button>
-        <button id="soundToggle" class="icon-button" aria-label="Toggle sound">🔊</button>
+        <button id="soundToggle" class="icon-button" aria-label="Toggle sound" aria-pressed="true">🔊</button>
+        <button id="chatToggle" class="icon-button chat-toggle" aria-label="Open chat" aria-expanded="false" aria-controls="chatDrawer">Chat<span id="chatUnread" aria-hidden="true"></span></button>
       </header>
 
       <section id="lobby" class="lobby-view">
@@ -66,22 +67,37 @@
         <button id="readyButton" class="ready-button wide">I’m ready</button><div class="lobby-actions"><button id="inviteFriends" class="secondary wide">Invite friends</button><button id="start" class="primary wide">Start game</button></div>
       </section>
 
-      <section id="table" class="table-view">
-        <div class="status-strip"><span id="roundLabel"></span><strong id="message"></strong><div id="turnTimer" class="turn-timer" hidden><span id="timerPlayer">Turn</span><b id="timerSeconds">30</b><i></i></div></div>
-        <div id="opponents" class="opponents"></div>
-        <div class="felt-table">
-          <div class="trump-chip"><span>TRUMP</span><strong id="trump">—</strong></div>
-          <div id="trick" class="trick-area"><span class="placeholder">Waiting for the lead…</span></div>
-          <div id="turnedWrap" class="turned-wrap"><span>Turned card</span><div id="turned"></div></div>
+      <section id="table" class="table-view" aria-label="Game table">
+        <div class="status-strip">
+          <div class="round-meta">
+            <span id="roundLabel"></span>
+            <div id="turnTimer" class="turn-timer" hidden><span id="timerPlayer">Turn</span><b id="timerSeconds">30</b><i></i></div>
+          </div>
+          <strong id="message" aria-live="polite"></strong>
         </div>
-        <div id="chooseTrump" class="choose-trump"><h3>Choose the trump suit</h3><div class="suit-buttons"></div></div>
-        <div class="my-summary"><span><b id="myTricks">0</b> tricks</span><span><b id="cardsLeft">0</b> cards</span><span id="doggie">Doggie life available</span></div>
-        <p id="handHint" class="hand-hint"></p>
-        <div id="hand" class="hand"></div>
-        <button id="nextRound" class="primary wide">Deal next round</button>
-        <button id="forfeitGame" class="danger-button wide">Forfeit game</button>
+        <div id="opponents" class="opponents" aria-label="Other players"></div>
+        <div class="felt-table">
+          <div class="table-meta">
+            <div class="trump-chip"><span>TRUMP</span><strong id="trump">—</strong></div>
+            <div id="turnedWrap" class="turned-wrap" hidden><span>Turned</span><div id="turned"></div></div>
+          </div>
+          <div id="trick" class="trick-area" aria-label="Cards played"><div class="trick-cards"><span class="placeholder">Waiting for the lead…</span></div></div>
+          <div id="chooseTrump" class="choose-trump" hidden><h3>Choose the trump suit</h3><div class="suit-buttons"></div></div>
+        </div>
+        <section class="hand-zone" aria-label="Your cards">
+          <div class="my-summary">
+            <span class="hand-title">Your hand <b id="cardsLeft">0</b></span>
+            <span id="myTrickStatus" class="trick-status"><b id="myTricks">0</b> tricks</span>
+            <span id="doggie">Doggie life available</span>
+          </div>
+          <p id="handHint" class="hand-hint"></p>
+          <div id="hand" class="hand"></div>
+          <div class="table-actions">
+            <button id="nextRound" class="primary" hidden>Deal next round</button>
+            <button id="forfeitGame" class="danger-button">Forfeit game</button>
+          </div>
+        </section>
       </section>
-
 
       <section id="winnerOverlay" class="winner-overlay" hidden aria-live="assertive">
         <div class="winner-burst">🏆</div>
@@ -95,11 +111,19 @@
         </div>
       </section>
 
-      <button id="chatToggle" class="chat-fab" aria-label="Open chat">💬<span id="chatUnread"></span></button>
-      <aside id="chatDrawer" class="chat-drawer" aria-hidden="true">
-        <header><strong>Table chat</strong><button id="closeChat" class="icon-button">×</button></header>
-        <div id="chatMessages" class="chat-messages"></div>
-        <div class="chat-compose"><input id="chatInput" maxlength="240" placeholder="Message the table"><button id="sendChat" class="primary">Send</button></div>
+      <aside id="chatDrawer" class="chat-drawer" aria-label="Table chat and activity" aria-hidden="true" inert>
+        <header><strong>At the table</strong><button id="closeChat" class="icon-button" aria-label="Close chat">×</button></header>
+        <div class="chat-tabs" role="tablist" aria-label="Table messages">
+          <button id="chatTab" type="button" role="tab" aria-selected="true" aria-controls="chatPane">Chat <span id="chatTabUnread" aria-hidden="true"></span></button>
+          <button id="activityTab" type="button" role="tab" aria-selected="false" aria-controls="activityPane" tabindex="-1">Activity</button>
+        </div>
+        <div id="chatPane" class="chat-pane" role="tabpanel" aria-labelledby="chatTab">
+          <div id="chatMessages" class="chat-messages" role="log" aria-label="Player messages"></div>
+          <form id="chatCompose" class="chat-compose"><input id="chatInput" maxlength="240" placeholder="Message the table" aria-label="Message the table" autocomplete="off"><button id="sendChat" class="primary" type="submit">Send</button></form>
+        </div>
+        <div id="activityPane" class="chat-pane" role="tabpanel" aria-labelledby="activityTab" hidden>
+          <div id="activityMessages" class="chat-messages activity-messages" role="log" aria-label="Game activity"></div>
+        </div>
       </aside>
     </section>
 
