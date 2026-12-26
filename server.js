@@ -88,8 +88,10 @@ function addChat(room, player, text, system = false) {
     at: Date.now()
   };
   if (!message.text) return;
-  room.chat.push(message);
-  room.chat = room.chat.slice(-80);
+  // Keep game events from crowding actual conversation out of its own history.
+  const channel = system ? 'activity' : 'chat';
+  room[channel].push(message);
+  room[channel] = room[channel].slice(system ? -120 : -80);
 }
 function stateFor(room, socketId) {
   const me = room.players.find(p => p.socketId === socketId);
@@ -113,6 +115,7 @@ function stateFor(room, socketId) {
     winnerId: room.winnerId,
     turnDeadline: room.turnDeadline || null,
     chat: room.chat,
+    activity: room.activity,
     players: room.players.map(p => ({
       id: p.id, name: p.name, friendCode: p.friendCode, connected: p.connected,
       active: p.active, eliminated: p.eliminated, doggieLifeUsed: p.doggieLifeUsed,
@@ -170,6 +173,7 @@ function finishTrickIfReady(room) {
   room.players[winnerIndex].tricks += 1;
   room.tricksPlayed += 1;
   room.message = `${room.players[winnerIndex].name} won the trick with ${win.card.rank} of ${win.card.suit}.`;
+  addChat(room, null, room.message, true);
   room.leaderIndex = winnerIndex;
   room.currentPlayerIndex = winnerIndex;
   room.phase = 'resolvingTrick';
@@ -209,7 +213,7 @@ function playCardForPlayer(room, player, cardId, automatic = false) {
   clearTurnTimer(room);
   player.hand.splice(idx, 1);
   room.trick.push({ playerId: player.id, card });
-  if (automatic) addChat(room, null, `${player.name}'s timer expired, so a legal card was played automatically.`, true);
+  addChat(room, null, `${player.name} ${automatic ? 'automatically ' : ''}played ${card.rank} of ${card.suit}.`, true);
   if (finishTrickIfReady(room)) return { ok: true };
   room.currentPlayerIndex = nextActiveIndex(room, room.currentPlayerIndex);
   room.message = `${room.players[room.currentPlayerIndex].name}'s turn.`;
@@ -388,7 +392,7 @@ io.on('connection', socket => {
       players: [player], phase: 'lobby', round: 0, cardsPerPlayer: 0, dealerIndex: 0,
       currentPlayerIndex: 0, leaderIndex: 0, trumpSuit: null, turnedCard: null,
       trick: [], message: 'Waiting for players.', previousRoundWinnerId: null,
-      winnerId: null, winRecorded: false, chat: [], turnTimer: null, turnDeadline: null
+      winnerId: null, winRecorded: false, chat: [], activity: [], turnTimer: null, turnDeadline: null
     };
     addChat(room, null, `${name} created the room.`, true);
     rooms.set(code, room);
